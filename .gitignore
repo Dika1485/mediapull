@@ -1,0 +1,18 @@
+# Private: login session for sites like TikTok. Never commit this file.
+cookies.txt
+*.txt.bak
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Downloaded media
+*.mp4
+*.mp3
+*.mkv
+*.webm
+*.m4a
+*.part
+*.ytdl

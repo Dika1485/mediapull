@@ -1,141 +1,75 @@
-# MediaPull — Universal Media Downloader
+# MediaPull
 
-Download best-quality video or audio from YouTube, TikTok, Instagram,
-Twitter/X, Facebook, Reddit, Vimeo, SoundCloud, and 1000+ sites.
-No watermarks. Files land in your OS default Downloads folder.
+A small local web app that downloads video or audio from YouTube, TikTok, X/Twitter,
+Instagram, Facebook, Reddit, Vimeo, SoundCloud and 1000+ other sites, powered by
+[yt-dlp](https://github.com/yt-dlp/yt-dlp).
 
----
+- **Best quality:** picks the highest resolution and best audio, then merges them.
+- **Plays everywhere:** output is H.264 + AAC in MP4. Streams in HEVC, VP9 or AV1 are
+  converted automatically, so no extra codec is needed on Windows.
+- **Audio only:** best audio as MP3 (VBR quality 0).
+- **No site watermark:** files come from the original media source, not the site's share/export feature.
+- **OS download folder:** files are saved to your system Downloads folder.
+- **Clear errors:** shows the real reason a download failed and retries with looser settings first.
 
-## Quick-start (3 steps)
+## Requirements
 
-### Step 1 — Install Python 3.9+
+- Python 3.9+
+- [FFmpeg](https://ffmpeg.org/download.html) on your PATH
+- `yt-dlp` and `curl_cffi` (installed automatically by the launcher scripts)
 
-| OS | Link |
-|---|---|
-| Windows | https://www.python.org/downloads/ ← tick **Add to PATH** |
-| macOS | https://www.python.org/downloads/ or `brew install python` |
-| Ubuntu/Debian | `sudo apt install python3 python3-pip` |
+## Run
 
-Verify: open a terminal and run `python --version` (or `python3 --version`).
+**Windows:** double-click `run_windows.bat`
 
----
+**macOS / Linux:**
 
-### Step 2 — Install FFmpeg  *(required for best quality)*
-
-FFmpeg merges the separate high-quality video + audio streams that
-YouTube and other platforms provide.
-
-**Windows**
-1. Download the *essentials* build from https://www.gyan.dev/ffmpeg/builds/
-2. Extract the zip anywhere (e.g. `C:\ffmpeg`)
-3. Add `C:\ffmpeg\bin` to your system PATH:
-   - Search → "Edit environment variables" → Path → New → paste path
-
-**macOS**
-```
-brew install ffmpeg
-```
-
-**Ubuntu / Debian**
-```
-sudo apt update && sudo apt install ffmpeg
-```
-
-**Verify**
-```
-ffmpeg -version
-```
-
----
-
-### Step 3 — Run MediaPull
-
-**Windows** — double-click `run_windows.bat`
-
-**macOS / Linux**
 ```bash
 chmod +x run_mac_linux.sh
 ./run_mac_linux.sh
 ```
 
-**Manual (any OS)**
+**Manual:**
+
 ```bash
-pip install yt-dlp        # or: pip3 install yt-dlp
-python app.py             # or: python3 app.py
+pip install -U -r requirements.txt
+python app.py
 ```
 
-A browser window will open automatically at http://127.0.0.1:8765
+Your browser opens at <http://127.0.0.1:8765>. Paste a link, choose Best Quality or
+Audio Only, and click Download.
 
----
+The app only listens on `127.0.0.1`, so it is reachable from your own computer only.
 
-## How to use
+## Videos that need a login
 
-1. Copy any video/audio link from YouTube, TikTok, Instagram, Twitter/X, etc.
-2. Paste it into the URL box in MediaPull.
-3. Choose mode:
-   - **Best Quality** — downloads best video + best audio, merges into MP4
-   - **Audio Only (MP3)** — extracts highest-quality audio as 320 kbps MP3
-4. Click **Download**.
-5. Watch the progress bar. When it says "Done ✓", find the file in your
-   **Downloads** folder (or whatever your OS default is).
+Private, age-restricted or "sensitive content" posts (common on TikTok, Instagram and X)
+need your logged-in session:
 
----
+1. Log in to the site in your browser.
+2. Export cookies in **Netscape format** with a browser extension such as
+   "Get cookies.txt LOCALLY".
+3. Save the file as `cookies.txt` next to `app.py` and restart the app.
 
-## Supported sites (sample)
-
-YouTube · YouTube Music · Twitter / X · TikTok · Instagram (public posts)
-Facebook (public videos) · Reddit · Vimeo · SoundCloud · Twitch (VODs)
-Dailymotion · Bilibili · NicoNico · Rumble · Odysee · and 1000+ more
-
-Full list: https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md
-
----
-
-## Notes & tips
-
-- **Instagram / TikTok private accounts** — only your own content can be
-  downloaded; you may need to pass cookies (`--cookies-from-browser` in yt-dlp).
-- **Age-restricted YouTube** — log in via cookies for best results.
-- **Multiple downloads** — you can queue several links at once; they run in parallel.
-- **File location** — files go to your OS Downloads directory automatically.
-  On Linux, `$XDG_DOWNLOAD_DIR` is respected.
-
----
+> **Keep `cookies.txt` private.** It works like a key to your account. It is listed in
+> `.gitignore`; never commit, share or upload it. Cookies expire, so re-export when
+> logins start failing again.
 
 ## Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| `yt-dlp` not found | Run `pip install yt-dlp` |
-| Merge fails / video has no audio | Install FFmpeg (Step 2) |
-| Instagram/TikTok error | Use a public URL; private content is unsupported |
-| YouTube "Sign in required" | Pass cookies: edit `build_ytdlp_cmd` to add `--cookies-from-browser chrome` |
-| Port 8765 busy | Change `PORT = 8765` in `app.py` to any free port |
+| Fails on most sites | Restart the launcher to update yt-dlp, or run `pip install -U yt-dlp curl_cffi` |
+| Merge or conversion fails | Install FFmpeg and make sure `ffmpeg -version` works |
+| "Needs a logged-in account" | Add `cookies.txt` as described above |
+| Port 8765 busy | Change `PORT` at the top of `app.py` |
 
----
+## Legal
 
-## Update yt-dlp (run periodically)
+Use MediaPull only for content you own or have permission to download, and follow the
+terms of service of each platform and the copyright laws that apply to you. The authors
+are not responsible for how this tool is used.
 
-Sites change their formats often — keep yt-dlp current:
+## License
 
-```bash
-pip install -U yt-dlp
-```
-
----
-
-## Project structure
-
-```
-mediapull/
-├── app.py              ← main application (run this)
-├── requirements.txt    ← Python dependencies
-├── run_windows.bat     ← Windows one-click launcher
-├── run_mac_linux.sh    ← macOS / Linux one-click launcher
-└── README.md           ← this file
-```
-
----
-
-*MediaPull is a personal tool. Respect copyright and the terms of service
-of each platform. Only download content you have the right to use.*
+[MIT](LICENSE)

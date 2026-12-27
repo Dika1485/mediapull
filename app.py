@@ -14,6 +14,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 import subprocess
 import re
+import tempfile
 
 # ── Configuration ──────────────────────────────────────────────────────────────
 
@@ -48,7 +49,15 @@ lock = threading.Lock()
 
 # ── yt-dlp helpers ─────────────────────────────────────────────────────────────
 
-def build_ytdlp_cmd(url: str, mode: str, output_dir: str) -> list:
+COOKIES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cookies.txt")
+
+
+def build_ytdlp_cmd(url: str, mode: str, output_dir: str, list_file: str = "", attempt: int = 0) -> list:
+    """
+    attempt 0: best quality (H.264 preferred) with browser impersonation
+    attempt 1: simpler format selection (works when the format filter finds nothing)
+    attempt 2: no impersonation + single best file (last resort)
+    """
     output_tmpl = os.path.join(output_dir, "%(title)s.%(ext)s")
 
     base = [
@@ -59,11 +68,20 @@ def build_ytdlp_cmd(url: str, mode: str, output_dir: str) -> list:
         "--newline",
         "--embed-metadata",
         "--no-embed-thumbnail",
-        # curl_cffi impersonation — fixes TikTok, Instagram, Twitter/X
-        "--impersonate", "chrome",
         "--merge-output-format", "mp4",
+        "--retries", "5",
+        "--fragment-retries", "5",
         "-o", output_tmpl,
     ]
+    if attempt < 2:
+        # curl_cffi impersonation: fixes TikTok, Instagram, Twitter/X
+        base += ["--impersonate", "chrome"]
+    if os.path.exists(COOKIES_FILE):
+        # Optional: needed for private / login-only / age-restricted videos
+        base += ["--cookies", COOKIES_FILE]
+    if list_file:
+        # Write the final file path to a file so we know exactly what was saved
+        base += ["--print-to-file", "after_move:filepath", list_file]
 
     if mode == "audio":
         base += [
@@ -72,57 +90,185 @@ def build_ytdlp_cmd(url: str, mode: str, output_dir: str) -> list:
             "--audio-format", "mp3",
             "--audio-quality", "0",
         ]
+    elif attempt == 0:
+        # Best resolution first; among equal quality prefer H.264 + AAC,
+        # which plays everywhere without extra codecs.
+        base += ["-f", "bestvideo*+bestaudio/best", "-S", "res,vcodec:h264,acodec:aac"]
+    elif attempt == 1:
+        base += ["-f", "bv*+ba/b"]
     else:
-        base += [
-            "-f", "bestvideo+bestaudio/best",
-        ]
+        base += ["-f", "b"]
 
     base.append(url)
     return base
 
 
+def explain_error(errors: list) -> str:
+    """Turn raw yt-dlp errors into a clear message plus the real detail."""
+    raw = " | ".join(errors[-2:]) if errors else "No error details were returned."
+    low = raw.lower()
+    if any(k in low for k in ("sign in", "log in", "login", "cookies", "private", "members-only", "confirm your age", "age-restricted", "age restricted")):
+        hint = ("This video needs a logged-in account (private, age-restricted or login-only). "
+                "Export your browser cookies to a file named cookies.txt next to app.py, then try again.")
+    elif any(k in low for k in ("video unavailable", "has been removed", "been deleted", "does not exist", "no longer available", "not found", "404")):
+        hint = "The video was removed, deleted or is not available."
+    elif any(k in low for k in ("not available in your country", "geo", "region")):
+        hint = "The video is blocked in your country/region."
+    elif "unsupported url" in low:
+        hint = "This link is not a direct video link. Open the video itself and copy that link."
+    elif any(k in low for k in ("429", "too many requests", "rate")):
+        hint = "The site is rate-limiting you. Wait a few minutes and try again."
+    elif "403" in low or "forbidden" in low:
+        hint = "The site blocked the request. Update yt-dlp (restart run_windows.bat) and try again."
+    elif "ffmpeg" in low and ("not found" in low or "not installed" in low):
+        hint = "FFmpeg is missing. Install FFmpeg and add it to PATH."
+    elif "impersonate" in low:
+        hint = "Run: pip install -U curl_cffi yt-dlp"
+    else:
+        hint = "Update yt-dlp (restart run_windows.bat) and try again."
+    return f"{hint}  Detail: {raw[:350]}"
+
+
+def probe_codecs(path: str):
+    """Return (video_codec, audio_codec) using ffprobe; None if missing."""
+    def first(stream):
+        try:
+            out = subprocess.run(
+                ["ffprobe", "-v", "error", "-select_streams", stream,
+                 "-show_entries", "stream=codec_name",
+                 "-of", "default=nw=1:nk=1", path],
+                capture_output=True, text=True, timeout=60,
+            ).stdout.strip().splitlines()
+            return out[0] if out else None
+        except Exception:
+            return None
+    return first("v:0"), first("a:0")
+
+
+def ensure_compatible(path: str) -> str:
+    """
+    Make sure the file is H.264 + AAC in MP4 so it plays on any device
+    (HEVC/VP9/AV1 need paid or extra codecs on Windows).
+    Only the incompatible stream is re-encoded; the other is copied.
+    Returns the final file path.
+    """
+    vcodec, acodec = probe_codecs(path)
+    if vcodec is None and acodec is None:
+        return path  # ffprobe unavailable or not a media file
+    need_v = vcodec is not None and vcodec != "h264"
+    need_a = acodec is not None and acodec not in ("aac",)
+    if not need_v and not need_a:
+        return path
+
+    src = Path(path)
+    tmp = src.with_name(src.stem + ".compat.mp4")
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-map", "0:v:0?", "-map", "0:a:0?"]
+    if need_v:
+        cmd += ["-c:v", "libx264", "-crf", "17", "-preset", "medium", "-pix_fmt", "yuv420p"]
+    else:
+        cmd += ["-c:v", "copy"]
+    if need_a:
+        cmd += ["-c:a", "aac", "-b:a", "256k"]
+    else:
+        cmd += ["-c:a", "copy"]
+    cmd += ["-movflags", "+faststart", str(tmp)]
+
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0 or not tmp.exists():
+        if tmp.exists():
+            tmp.unlink()
+        return path  # keep the original rather than lose it
+
+    final = src.with_suffix(".mp4")
+    src.unlink()
+    tmp.replace(final)
+    return str(final)
+
+
+def run_once(task_id: str, cmd: list):
+    """Run one yt-dlp attempt. Returns (returncode, errors)."""
+    errors = []
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+    )
+    for line in proc.stdout:
+        line = line.strip()
+
+        if line.startswith("ERROR:"):
+            errors.append(line[6:].strip())
+
+        pct_match = re.search(r"\[download\]\s+([\d.]+)%", line)
+        if pct_match:
+            with lock:
+                downloads[task_id]["progress"] = float(pct_match.group(1))
+
+        dest_match = re.search(r"\[(?:download|Merger)\] Destination:\s+(.+)", line)
+        if dest_match:
+            with lock:
+                downloads[task_id]["filename"] = dest_match.group(1).strip()
+
+        if "[Merger]" in line or "Merging formats" in line:
+            with lock:
+                downloads[task_id]["status"] = "merging"
+                downloads[task_id]["progress"] = 99.0
+
+        if "[ExtractAudio]" in line:
+            with lock:
+                downloads[task_id]["status"] = "converting"
+
+    proc.wait()
+    return proc.returncode, errors
+
+
 def run_download(task_id: str, url: str, mode: str, output_dir: str):
-    cmd = build_ytdlp_cmd(url, mode, output_dir)
+    list_file = os.path.join(tempfile.gettempdir(), f"mediapull_{os.getpid()}_{task_id}.txt")
 
     with lock:
         downloads[task_id]["status"] = "downloading"
 
     try:
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        )
+        all_errors = []
+        returncode = 1
+        for attempt in range(3):
+            if os.path.exists(list_file):
+                os.remove(list_file)
+            with lock:
+                downloads[task_id]["status"] = "downloading"
+                downloads[task_id]["progress"] = 0.0
+            cmd = build_ytdlp_cmd(url, mode, output_dir, list_file, attempt)
+            returncode, errors = run_once(task_id, cmd)
+            if returncode == 0:
+                break
+            all_errors = errors or all_errors
+            # No point retrying when the video itself is the problem
+            low = " ".join(errors).lower()
+            if any(k in low for k in ("unsupported url", "has been removed", "been deleted", "private video", "sign in", "log in", "login")):
+                break
 
-        filename = ""
-        for line in proc.stdout:
-            line = line.strip()
+        if returncode == 0:
+            final_path = ""
+            if os.path.exists(list_file):
+                with open(list_file, encoding="utf-8", errors="ignore") as f:
+                    lines = [l.strip() for l in f if l.strip()]
+                if lines:
+                    final_path = lines[-1]
+                os.remove(list_file)
 
-            pct_match = re.search(r"\[download\]\s+([\d.]+)%", line)
-            if pct_match:
-                with lock:
-                    downloads[task_id]["progress"] = float(pct_match.group(1))
-
-            dest_match = re.search(r"\[(?:download|Merger)\] Destination:\s+(.+)", line)
-            if dest_match:
-                filename = dest_match.group(1).strip()
-                with lock:
-                    downloads[task_id]["filename"] = filename
-
-            if "[Merger]" in line or "Merging formats" in line:
-                with lock:
-                    downloads[task_id]["status"] = "merging"
-                    downloads[task_id]["progress"] = 99.0
-
-            if "[ExtractAudio]" in line or (".mp3" in line and "Destination" in line):
+            if final_path and mode != "audio" and os.path.exists(final_path):
                 with lock:
                     downloads[task_id]["status"] = "converting"
+                    downloads[task_id]["progress"] = 99.0
+                final_path = ensure_compatible(final_path)
+            if final_path:
+                with lock:
+                    downloads[task_id]["filename"] = final_path
 
-        proc.wait()
-
-        if proc.returncode == 0:
             with lock:
                 downloads[task_id]["status"] = "done"
                 downloads[task_id]["progress"] = 100.0
@@ -131,14 +277,12 @@ def run_download(task_id: str, url: str, mode: str, output_dir: str):
         else:
             with lock:
                 downloads[task_id]["status"] = "error"
-                downloads[task_id]["error"] = (
-                    "Download gagal. Pastikan URL valid dan yt-dlp + curl_cffi sudah ter-install."
-                )
+                downloads[task_id]["error"] = explain_error(all_errors)
 
     except FileNotFoundError:
         with lock:
             downloads[task_id]["status"] = "error"
-            downloads[task_id]["error"] = "yt-dlp tidak ditemukan. Jalankan: pip install yt-dlp curl_cffi"
+            downloads[task_id]["error"] = "yt-dlp not found. Run: pip install yt-dlp curl_cffi"
     except Exception as exc:
         with lock:
             downloads[task_id]["status"] = "error"
@@ -380,7 +524,7 @@ async function pollTask(id) {
       queued:      'Queued…',
       downloading: `Downloading… ${(d.progress||0).toFixed(1)}%`,
       merging:     'Merging video + audio…',
-      converting:  'Converting to MP3…',
+      converting:  'Converting…',
       done:        'Done ✓',
       error:       'Error'
     };
